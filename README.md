@@ -7,3 +7,16 @@ Learn more about IDE Support for Vue in the [Vue Docs Scaling up Guide](https://
 ## Assets
 
 Character run animations (`public/motions/F_Run_001.fbx`) are from the [Ready Player Me Animation Library](https://github.com/readyplayerme/animation-library).
+
+## GitHub Pages
+
+公開URL: https://d52425.github.io/darurun/ （`gh-pages` ブランチ配信）
+
+更新手順:
+
+```powershell
+npm run build:pages
+```
+
+`dist/` の中身を `gh-pages` ブランチへコミットして push すると反映される。
+資産パスは `import.meta.env.BASE_URL` 基準なので、通常の `npm run dev` / `npm run build` でもそのまま動く。

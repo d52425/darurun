@@ -42,7 +42,7 @@ const GAME_WIDTH = 720
 const GAME_HEIGHT = 1280
 const GAME_ASPECT = GAME_WIDTH / GAME_HEIGHT
 
-const RUN_MOTION = '/motions/F_Run_001.fbx'
+const RUN_MOTION = `${import.meta.env.BASE_URL}motions/F_Run_001.fbx`
 const MOVE_SPEED = 3.5
 
 const PLAYER_SCALE = 0.5
@@ -604,7 +604,7 @@ function initItemPool() {
 
 async function loadItemVrmPrototype(loader) {
   const gltf = await new Promise((resolve, reject) => {
-    loader.load('/models/daruma.vrm', resolve, undefined, reject)
+    loader.load(`${import.meta.env.BASE_URL}models/daruma.vrm`, resolve, undefined, reject)
   })
 
   const vrm = gltf.userData.vrm
@@ -836,7 +836,7 @@ onMounted(async () => {
   }
 
   loader.load(
-    '/models/mandora.vrm',
+    `${import.meta.env.BASE_URL}models/mandora.vrm`,
     async (gltf) => {
       const vrm = gltf.userData.vrm
 
