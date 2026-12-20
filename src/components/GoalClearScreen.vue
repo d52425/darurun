@@ -35,7 +35,7 @@ defineEmits(['retry', 'title'])
         <button class="goal-clear-btn goal-clear-btn--primary" type="button" @click="$emit('retry')">
           PLAY AGAIN
         </button>
-        <button class="goal-clear-btn goal-clear-btn--secondary" type="button" @click="$emit('title')">
+        <button class="goal-clear-btn goal-clear-btn--secondary secondary outline" type="button" @click="$emit('title')">
           TITLE
         </button>
       </div>

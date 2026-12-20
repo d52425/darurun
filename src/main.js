@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
+import './vendor/pico/pico.min.css'
 import './style.css'
 
 const app = createApp(App)

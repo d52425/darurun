@@ -13,3 +13,8 @@ body {
   height: 100%;
   height: 100dvh;
 }
+/* PicoCSS is bundled for UI primitives (buttons, kbd, progress).
+   Keep the game canvas layout exactly as before. */
+button {
+  margin-bottom: 0;
+}

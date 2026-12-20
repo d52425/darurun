@@ -28,7 +28,7 @@ defineEmits(['start'])
 
       <ul class="title-controls">
         <li><kbd>A</kbd> <kbd>D</kbd> レーン移動</li>
-
+        <li><kbd>SPACE</kbd> ジャンプ</li>
         <li><kbd>C</kbd> カメラ切替</li>
       </ul>
     </div>
@@ -204,6 +204,10 @@ defineEmits(['start'])
   backdrop-filter: blur(4px);
   font-size: 0.82rem;
   font-weight: 600;
+}
+
+.title-controls li {
+  list-style: none;
 }
 
 .title-controls kbd {

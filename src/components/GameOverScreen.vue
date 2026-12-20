@@ -49,7 +49,7 @@ defineEmits(['retry', 'title'])
         <button class="game-over-btn game-over-btn--primary" type="button" @click="$emit('retry')">
           RETRY
         </button>
-        <button class="game-over-btn game-over-btn--secondary" type="button" @click="$emit('title')">
+        <button class="game-over-btn game-over-btn--secondary secondary outline" type="button" @click="$emit('title')">
           TITLE
         </button>
       </div>

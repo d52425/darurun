@@ -25,7 +25,8 @@ import {
   updateDarumaPattern,
 } from './utils/darumaMovementPatterns'
 import { getDifficultySettings } from './utils/difficulty'
-import { getRewardMessageForScore } from './utils/milestoneMessages'
+import { getMilestoneMessage, getRewardMessageForScore } from './utils/milestoneMessages'
+import { createEffectSystem } from './utils/effects'
 import {
   advanceWorldScroll,
   createTrackSpawnZ,
@@ -46,12 +47,23 @@ const MOVE_SPEED = 3.5
 
 const PLAYER_SCALE = 0.5
 
-const CAMERA_DISTANCE = 2.0
-const CAMERA_HEIGHT = 3.3
-const LOOK_AT_HEIGHT = 1.1
+// TPS camera: behind and slightly above the character, looking ahead down
+// the track so the lanes and incoming daruma stay readable.
+const CAMERA_DISTANCE = 4.3
+const CAMERA_HEIGHT = 2.15
+const CAMERA_FOV = 68
+const LOOK_AT_HEIGHT = 0.8
+const LOOK_AHEAD = 2.8
+const CAMERA_X_FOLLOW = 0.55
+const LOOK_X_FOLLOW = 0.85
 const OVERVIEW_CAMERA_DISTANCE = 14
 const OVERVIEW_CAMERA_HEIGHT = 9
-const CAMERA_SMOOTH = 10.0
+const OVERVIEW_LOOK_AHEAD = 2
+const CAMERA_SMOOTH = 7.0
+const JUMP_VELOCITY = 4.4
+const JUMP_GRAVITY = -11.5
+const JUMP_CLEAR_HEIGHT = 0.34
+const NEAR_MISS_X = 0.95
 const LIGHT_DISTANCE = 3.5
 const LIGHT_HEIGHT = 4.5
 const LIGHT_SIDE = 1.5
@@ -118,6 +130,7 @@ const gameOverReward = ref({
   milestone: 0,
   message: '',
 })
+const effectMessage = ref({ id: 0, text: '' })
 
 const gameStore = useGameStore()
 let scene
@@ -148,10 +161,22 @@ let currentAction = null
 let clock = new THREE.Clock()
 let positionLogTimer = 0
 let cameraReady = false
+let effectSystem = null
+let jumpY = 0
+let jumpVelocityY = 0
+let isJumping = false
+let shakeTime = 0
+let shakeStrength = 0
+let windTimer = 0
+let runDustTimer = 0
+let lastMilestone = 0
+let lastNearMissPopupAt = 0
 const characterWorldPos = new THREE.Vector3()
 const lookAtTarget = new THREE.Vector3()
 const desiredCameraPos = new THREE.Vector3()
 const characterForward = new THREE.Vector3()
+const smoothedCameraPos = new THREE.Vector3()
+const effectOrigin = new THREE.Vector3()
 
 async function playMotion(vrm) {
   const clip = await loadMixamoAnimation(RUN_MOTION, vrm)
@@ -182,6 +207,16 @@ function getLaneX(lane) {
   return -(lane - 1) * LANE_WIDTH
 }
 
+function showEffectMessage(text) {
+  effectMessage.value = { id: Date.now() + Math.random(), text }
+}
+
+function burstAtPlayer(y, options) {
+  if (!effectSystem || !characterRoot) return
+  effectOrigin.set(characterRoot.position.x, y, characterRoot.position.z)
+  effectSystem.burst(effectOrigin, options)
+}
+
 function changeLane(direction) {
   if (isGameOver.value || isGoalReached.value) return
 
@@ -189,12 +224,83 @@ function changeLane(direction) {
   if (next < 0 || next >= LANE_COUNT) return
 
   currentLane.value = next
+
+  if (characterRoot) {
+    // Lean into the move; updateCharacterMovement eases it back upright.
+    characterRoot.rotation.z = direction * 0.22
+    if (!isJumping) {
+      burstAtPlayer(0.06, {
+        count: 10,
+        color: 0xd8ecff,
+        speed: 1.1,
+        up: 0.7,
+        life: 0.45,
+        size: 9,
+        flat: true,
+        alpha: 0.75,
+        grow: 14,
+      })
+    }
+  }
+}
+
+function startJump() {
+  if (
+    gamePhase.value !== 'playing' ||
+    isGameOver.value ||
+    isGoalReached.value ||
+    isJumping
+  ) {
+    return
+  }
+  isJumping = true
+  jumpVelocityY = JUMP_VELOCITY
+  if (characterRoot) characterRoot.scale.set(0.92, 1.12, 0.92)
+  burstAtPlayer(0.05, {
+    count: 14,
+    color: 0xffffff,
+    speed: 1.5,
+    up: 0.5,
+    life: 0.5,
+    size: 10,
+    flat: true,
+    alpha: 0.85,
+    grow: 16,
+  })
+}
+
+function landJump() {
+  jumpY = 0
+  jumpVelocityY = 0
+  isJumping = false
+  if (characterRoot) characterRoot.scale.set(1.16, 0.8, 1.16)
+  burstAtPlayer(0.05, {
+    count: 18,
+    color: 0xeaf6ff,
+    speed: 1.9,
+    up: 0.6,
+    life: 0.55,
+    size: 11,
+    flat: true,
+    alpha: 0.9,
+    grow: 18,
+  })
 }
 
 function triggerGameOver() {
   if (isGameOver.value || isGoalReached.value) return
   isGameOver.value = true
   gameOverReward.value = getRewardMessageForScore(distanceScore.value)
+  shakeTime = 0.45
+  shakeStrength = 0.16
+  burstAtPlayer(0.55, {
+    count: 46,
+    colors: [0xff4757, 0xffa502, 0xffffff],
+    speed: 2.6,
+    up: 2.4,
+    life: 0.8,
+    size: 13,
+  })
   console.log('💥 Game Over!')
 }
 
@@ -203,6 +309,21 @@ function triggerGoalReached() {
   isGoalReached.value = true
   totalDistance = GOAL_DISTANCE
   distanceScore.value = GOAL_DISTANCE
+  const confetti = {
+    count: 70,
+    colors: [0xff4757, 0xffd54f, 0x44ff88, 0x54c8ff, 0xff8ff2],
+    speed: 2.4,
+    up: 3.4,
+    life: 1.7,
+    size: 12,
+    gravity: -2.4,
+    drag: 0.7,
+  }
+  burstAtPlayer(1.0, confetti)
+  if (effectSystem && characterRoot) {
+    effectOrigin.set(characterRoot.position.x, 1.4, characterRoot.position.z + 2.5)
+    effectSystem.burst(effectOrigin, confetti)
+  }
   console.log('🎉 Goal reached!')
 }
 
@@ -225,11 +346,20 @@ function resetPlayerState() {
   spawnWaveCount = 0
   currentLane.value = 1
   gameOverReward.value = { milestone: 0, message: '' }
+  jumpY = 0
+  jumpVelocityY = 0
+  isJumping = false
+  shakeTime = 0
+  shakeStrength = 0
+  lastMilestone = 0
+  effectMessage.value = { id: 0, text: '' }
+  effectSystem?.clear()
   syncDifficulty()
 
   if (characterRoot) {
     characterRoot.position.set(0, 0, 0)
     characterRoot.rotation.z = 0
+    characterRoot.scale.set(1, 1, 1)
   }
 }
 
@@ -271,9 +401,21 @@ function updateCharacterMovement(delta) {
   const targetX = getLaneX(currentLane.value)
   const t = 1 - Math.exp(-LANE_SMOOTH * delta)
   characterRoot.position.x = THREE.MathUtils.lerp(characterRoot.position.x, targetX, t)
-  characterRoot.position.y = 0
+
+  if (isJumping) {
+    jumpVelocityY += JUMP_GRAVITY * delta
+    jumpY += jumpVelocityY * delta
+    if (jumpY <= 0) landJump()
+  }
+  characterRoot.position.y = jumpY
   characterRoot.position.z = 0
   characterRoot.rotation.z = THREE.MathUtils.lerp(characterRoot.rotation.z, 0, t)
+
+  // Squash & stretch from jump/land eases back to normal scale.
+  const squashT = 1 - Math.exp(-10 * delta)
+  characterRoot.scale.x = THREE.MathUtils.lerp(characterRoot.scale.x, 1, squashT)
+  characterRoot.scale.y = THREE.MathUtils.lerp(characterRoot.scale.y, 1, squashT)
+  characterRoot.scale.z = THREE.MathUtils.lerp(characterRoot.scale.z, 1, squashT)
 }
 
 function updateWorldScroll(delta) {
@@ -289,6 +431,21 @@ function updateWorldScroll(delta) {
 
   distanceScore.value = Math.floor(totalDistance)
   syncDifficulty()
+
+  const milestone = Math.floor(totalDistance / 100) * 100
+  if (milestone > lastMilestone && milestone < GOAL_DISTANCE) {
+    lastMilestone = milestone
+    showEffectMessage(`${milestone}m ${getMilestoneMessage(milestone)}`)
+    burstAtPlayer(0.9, {
+      count: 30,
+      colors: [0xffd54f, 0xffffff, 0x7dffb0],
+      speed: 1.7,
+      up: 1.9,
+      life: 0.9,
+      size: 11,
+      gravity: -1.6,
+    })
+  }
   worldScrollZ = advanceWorldScroll(worldScrollZ, delta, speed)
   worldScrollZ = wrapWorldScroll(worldScrollZ, scrollableObjects)
   syncAllScrollObjects(scrollableObjects, worldScrollZ)
@@ -309,32 +466,39 @@ function updateTPSCamera(delta) {
 
   getCharacterForward(characterForward)
 
-  const cameraDistance = isOverviewCamera.value
-    ? OVERVIEW_CAMERA_DISTANCE
-    : CAMERA_DISTANCE
-  const cameraHeight = isOverviewCamera.value
-    ? OVERVIEW_CAMERA_HEIGHT
-    : CAMERA_HEIGHT
+  const overview = isOverviewCamera.value
+  const cameraDistance = overview ? OVERVIEW_CAMERA_DISTANCE : CAMERA_DISTANCE
+  const cameraHeight = overview ? OVERVIEW_CAMERA_HEIGHT : CAMERA_HEIGHT
 
   desiredCameraPos
     .copy(characterWorldPos)
     .addScaledVector(characterForward, -cameraDistance)
-  desiredCameraPos.y += cameraHeight
+  // Follow the lane change only partly, so the shift reads on screen, and
+  // follow a jump only partly so the character rises inside the frame.
+  desiredCameraPos.x = characterWorldPos.x * (overview ? 0.25 : CAMERA_X_FOLLOW)
+  desiredCameraPos.y = cameraHeight + (overview ? 0 : jumpY * 0.35)
 
   lookAtTarget.set(
-    characterWorldPos.x,
-    characterWorldPos.y + LOOK_AT_HEIGHT,
-    characterWorldPos.z,
+    characterWorldPos.x * (overview ? 0.6 : LOOK_X_FOLLOW),
+    LOOK_AT_HEIGHT + (overview ? 0 : jumpY * 0.45),
+    characterWorldPos.z + (overview ? OVERVIEW_LOOK_AHEAD : LOOK_AHEAD),
   )
 
   if (!cameraReady) {
-    camera.position.copy(desiredCameraPos)
+    smoothedCameraPos.copy(desiredCameraPos)
     cameraReady = true
   } else {
     const t = 1 - Math.exp(-CAMERA_SMOOTH * delta)
-    camera.position.lerp(desiredCameraPos, t)
+    smoothedCameraPos.lerp(desiredCameraPos, t)
   }
 
+  camera.position.copy(smoothedCameraPos)
+  if (shakeTime > 0) {
+    shakeTime = Math.max(0, shakeTime - delta)
+    const falloff = shakeTime / 0.45
+    camera.position.x += (Math.random() * 2 - 1) * shakeStrength * falloff
+    camera.position.y += (Math.random() * 2 - 1) * shakeStrength * falloff
+  }
   camera.lookAt(lookAtTarget)
 }
 
@@ -365,6 +529,7 @@ function releaseItem(item) {
   unregisterScrollableObject(scrollableObjects, item)
   clearDarumaPatternState(item)
   item.userData.active = false
+  item.userData.passed = false
   item.visible = false
   item.position.set(0, itemPrototype?.position.y ?? 0, 0)
   item.rotation.set(0, ITEM_FACING_Y, 0)
@@ -391,7 +556,7 @@ function updateHitboxDisplay() {
     if (characterRoot && showHitboxes.value) {
       playerHitbox.position.set(
         characterRoot.position.x,
-        PLAYER_HITBOX_Y,
+        PLAYER_HITBOX_Y + jumpY,
         characterRoot.position.z,
       )
     }
@@ -459,6 +624,7 @@ function spawnDaruma(lane, spawnDistance, pattern) {
   mesh.rotation.set(0, ITEM_FACING_Y, 0)
   assignDarumaPattern(mesh, pattern, darumaCtx)
   mesh.userData.active = true
+  mesh.userData.passed = false
   mesh.visible = true
 
   items.push(mesh)
@@ -543,9 +709,37 @@ function updateItems(delta) {
     const dx = Math.abs(item.position.x - charX)
     const dz = Math.abs(item.position.z)
 
-    if (dx < PLAYER_HIT_HALF_X && dz < PLAYER_HIT_HALF_Z) {
+    if (
+      dx < PLAYER_HIT_HALF_X &&
+      dz < PLAYER_HIT_HALF_Z &&
+      jumpY < JUMP_CLEAR_HEIGHT
+    ) {
       triggerGameOver()
       return
+    }
+
+    if (!item.userData.passed && item.position.z < -PLAYER_HIT_HALF_Z) {
+      item.userData.passed = true
+      const jumpedOver = dx < PLAYER_HIT_HALF_X && jumpY >= JUMP_CLEAR_HEIGHT
+      if (jumpedOver || dx < NEAR_MISS_X) {
+        if (effectSystem) {
+          effectOrigin.set(item.position.x, 0.55, item.position.z)
+          effectSystem.burst(effectOrigin, {
+            count: 16,
+            colors: [0x7dffb0, 0xffffff, 0xffd54f],
+            speed: 1.5,
+            up: 1.6,
+            life: 0.6,
+            size: 10,
+            gravity: -2,
+          })
+        }
+        const now = performance.now()
+        if (now - lastNearMissPopupAt > 900) {
+          lastNearMissPopupAt = now
+          showEffectMessage(jumpedOver ? '跳び越えた！' : 'ニアミス！')
+        }
+      }
     }
 
     if (item.position.z < -ITEM_DESPAWN_DISTANCE) {
@@ -561,8 +755,8 @@ onMounted(async () => {
   scene.background = new THREE.Color(0x87CEEB)
   scene.fog = new THREE.Fog(0x87ceeb, 20, 70)
 
-  camera = new THREE.PerspectiveCamera(75, GAME_ASPECT, 0.1, 1000)
-  camera.position.set(0, CAMERA_HEIGHT, -2.0)
+  camera = new THREE.PerspectiveCamera(CAMERA_FOV, GAME_ASPECT, 0.1, 1000)
+  camera.position.set(0, CAMERA_HEIGHT, -CAMERA_DISTANCE)
 
   renderer = new THREE.WebGLRenderer({ antialias: true })
   renderer.domElement.id = 'game-canvas'
@@ -603,10 +797,24 @@ onMounted(async () => {
 
   worldGroup.add(floorGroup)
 
+  // Lane guides so the three lanes read clearly from the TPS camera.
+  const laneLineMaterial = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.4,
+  })
+  for (const x of [-1.5, -0.5, 0.5, 1.5]) {
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(0.06, 90), laneLineMaterial)
+    line.rotation.x = -Math.PI / 2
+    line.position.set(x, 0.02, 30)
+    worldGroup.add(line)
+  }
+
   itemGroup = new THREE.Group()
   worldGroup.add(itemGroup)
 
   scene.add(worldGroup)
+  effectSystem = createEffectSystem(scene)
 
   playerHitbox = createHitboxMesh(
     0x44ff44,
@@ -671,6 +879,48 @@ onMounted(async () => {
     } else if (characterRoot) {
       characterRoot.position.set(0, 0, 0)
       characterRoot.rotation.z = 0
+      characterRoot.scale.set(1, 1, 1)
+    }
+
+    if (effectSystem) {
+      if (gamePhase.value === 'playing' && !isGameOver.value && !isGoalReached.value) {
+        // Wind streaks rushing past the camera for a sense of speed.
+        windTimer += delta
+        while (windTimer >= 0.05) {
+          windTimer -= 0.05
+          const side = Math.random() < 0.5 ? -1 : 1
+          effectOrigin.set(
+            side * (2.2 + Math.random() * 1.3),
+            0.3 + Math.random() * 2.0,
+            7 + Math.random() * 5,
+          )
+          effectSystem.emit(effectOrigin, { x: 0, y: 0, z: -8 }, {
+            color: 0xffffff,
+            size: 2.2,
+            life: 0.85,
+            alpha: 0.22,
+          })
+        }
+        // Dust kicked up by the running feet.
+        runDustTimer += delta
+        if (runDustTimer >= 0.16 && !isJumping && characterRoot) {
+          runDustTimer = 0
+          effectOrigin.set(
+            characterRoot.position.x + (Math.random() - 0.5) * 0.2,
+            0.05,
+            characterRoot.position.z - 0.15,
+          )
+          effectSystem.emit(effectOrigin, { x: 0, y: 0.35, z: -1.4 }, {
+            color: 0xd8ecff,
+            size: 8,
+            life: 0.5,
+            alpha: 0.5,
+            grow: 12,
+            drag: 1.2,
+          })
+        }
+      }
+      effectSystem.update(delta)
     }
 
     if (characterRoot) {
@@ -793,6 +1043,12 @@ onMounted(async () => {
 
     if (isGameOver.value || isGoalReached.value) return
 
+    if (e.key === ' ') {
+      e.preventDefault()
+      if (!e.repeat) startJump()
+      return
+    }
+
     if (e.key === 'a' || e.key === 'A') {
       changeLane(-1)
     } else if (e.key === 'd' || e.key === 'D') {
@@ -850,6 +1106,14 @@ onUnmounted(() => {
               <span class="hud-distance-value">{{ distanceScore }}</span>
               <span class="hud-distance-unit">/ {{ GOAL_DISTANCE }}m</span>
             </div>
+            <progress class="hud-progress" :value="distanceScore" :max="GOAL_DISTANCE" />
+          </div>
+          <div
+            v-if="effectMessage.text"
+            :key="effectMessage.id"
+            class="effect-message"
+          >
+            {{ effectMessage.text }}
           </div>
         </div>
       </GameScreenFrame>
@@ -899,11 +1163,67 @@ onUnmounted(() => {
 
 .hud-panel {
   color: white;
-  font-family: sans-serif;
+  font-family: var(--pico-font-family);
   background: rgba(0, 0, 0, 0.45);
   padding: 10px 14px;
-  border-radius: 10px;
+  border-radius: var(--pico-border-radius);
   line-height: 1;
+}
+
+.hud-progress {
+  margin: 8px 0 2px;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.hud-progress::-webkit-progress-bar {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.hud-progress::-webkit-progress-value {
+  background: #7dffb0;
+}
+
+.hud-progress::-moz-progress-bar {
+  background: #7dffb0;
+}
+
+.effect-message {
+  position: absolute;
+  top: 21%;
+  left: 0;
+  width: 100%;
+  text-align: center;
+  font-family: var(--pico-font-family);
+  font-size: 40px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #fff;
+  text-shadow:
+    0 3px 0 rgba(26, 111, 168, 0.9),
+    0 6px 24px rgba(0, 0, 0, 0.45);
+  animation: effect-message-pop 1.15s ease-out both;
+}
+
+@keyframes effect-message-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) translateY(14px);
+  }
+  18% {
+    opacity: 1;
+    transform: scale(1.08) translateY(0);
+  }
+  30% {
+    transform: scale(1);
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1) translateY(-16px);
+  }
 }
 
 .hud-distance {
