@@ -104,6 +104,8 @@ const GOLD_DARUMA_RATE = 0.06
 const BLACK_DARUMA_RATE = 0.14
 const FEVER_TIME = 5
 const DECAL_POOL_SIZE = 90
+const DARUMA_ROLL_RADIUS = ITEM_SIZE / 2
+const DARUMA_ROLL_FACTOR = 0.35
 
 const canvasRef = ref(null)
 let layoutObserver = null
@@ -865,6 +867,20 @@ function initItemPool() {
 
   for (let i = 0; i < ITEM_POOL_SIZE; i++) {
     const item = cloneItemFromPrototype(itemPrototype)
+    // Reparent the model under a pivot at its bounding-box centre so the
+    // daruma can roll around the X axis without orbiting its feet.
+    const model = item.children[0]
+    item.updateMatrixWorld(true)
+    const box = new THREE.Box3().setFromObject(item)
+    const center = box.getCenter(new THREE.Vector3())
+    const localCenter = center.sub(item.position).divideScalar(item.scale.x)
+    const rollPivot = new THREE.Group()
+    rollPivot.position.copy(localCenter)
+    item.add(rollPivot)
+    rollPivot.add(model)
+    model.position.sub(localCenter)
+    item.userData.rollPivot = rollPivot
+    item.userData.rollAngle = 0
     const hitbox = createHitboxMesh(0xff4444, ITEM_COLLECT_X, ITEM_COLLECT_Z, HITBOX_HEIGHT)
     item.add(hitbox)
     item.userData.hitbox = hitbox
@@ -916,6 +932,10 @@ function spawnDaruma(lane, spawnDistance, pattern) {
     else if (roll < GOLD_DARUMA_RATE + BLACK_DARUMA_RATE) kind = 'black'
   }
   setItemKind(mesh, kind)
+  mesh.userData.rollAngle = Math.random() * Math.PI * 2
+  if (mesh.userData.rollPivot) {
+    mesh.userData.rollPivot.rotation.x = mesh.userData.rollAngle
+  }
   mesh.visible = true
 
   items.push(mesh)
@@ -1010,6 +1030,15 @@ function updateItems(delta) {
     }
 
     updateDarumaPattern(item, darumaCtx)
+
+    // Roll around the X axis toward the player, matched to ground speed.
+    if (item.userData.rollPivot) {
+      const groundSpeed = speed * difficultySettings.itemMoveSpeedMultiplier
+      item.userData.rollAngle =
+        (item.userData.rollAngle ?? 0) +
+        (delta * groundSpeed * DARUMA_ROLL_FACTOR) / DARUMA_ROLL_RADIUS
+      item.userData.rollPivot.rotation.x = item.userData.rollAngle
+    }
 
     const dx = Math.abs(item.position.x - charX)
     const dz = Math.abs(item.position.z)
