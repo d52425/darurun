@@ -65,6 +65,8 @@ const CAMERA_SMOOTH = 7.0
 const JUMP_VELOCITY = 4.4
 const JUMP_GRAVITY = -11.5
 const JUMP_CLEAR_HEIGHT = 0.34
+const DIVE_VELOCITY = -10.5
+const DIVE_SMASH_RADIUS = 0.7
 const NEAR_MISS_X = 0.95
 const LIGHT_DISTANCE = 3.5
 const LIGHT_HEIGHT = 4.5
@@ -185,6 +187,7 @@ let effectSystem = null
 let jumpY = 0
 let jumpVelocityY = 0
 let isJumping = false
+let isDiving = false
 let shakeTime = 0
 let shakeStrength = 0
 let windTimer = 0
@@ -270,15 +273,15 @@ function changeLane(direction) {
 }
 
 function startJump() {
-  if (
-    gamePhase.value !== 'playing' ||
-    isGameOver.value ||
-    isGoalReached.value ||
-    isJumping
-  ) {
+  if (gamePhase.value !== 'playing' || isGameOver.value || isGoalReached.value) {
+    return
+  }
+  if (isJumping) {
+    startDive()
     return
   }
   isJumping = true
+  isDiving = false
   jumpVelocityY = JUMP_VELOCITY
   if (characterRoot) characterRoot.scale.set(0.92, 1.12, 0.92)
   burstAtPlayer(0.05, {
@@ -294,22 +297,64 @@ function startJump() {
   })
 }
 
+function startDive() {
+  if (!isJumping || isDiving) return
+  isDiving = true
+  jumpVelocityY = DIVE_VELOCITY
+  if (characterRoot) {
+    characterRoot.scale.set(0.85, 1.25, 0.85)
+    characterRoot.rotation.x = 0.55
+  }
+  burstAtPlayer(jumpY + 0.4, {
+    count: 16,
+    color: 0xffffff,
+    speed: 0.7,
+    up: 2.2,
+    life: 0.4,
+    size: 8,
+    alpha: 0.8,
+  })
+  busshaaSound.dive()
+}
+
 function landJump() {
+  const wasDiving = isDiving
   jumpY = 0
   jumpVelocityY = 0
   isJumping = false
-  if (characterRoot) characterRoot.scale.set(1.16, 0.8, 1.16)
+  isDiving = false
+  if (characterRoot) {
+    characterRoot.scale.set(wasDiving ? 1.3 : 1.16, wasDiving ? 0.68 : 0.8, wasDiving ? 1.3 : 1.16)
+    characterRoot.rotation.x = 0
+  }
   burstAtPlayer(0.05, {
-    count: 18,
+    count: wasDiving ? 42 : 18,
     color: 0xeaf6ff,
-    speed: 1.9,
-    up: 0.6,
-    life: 0.55,
-    size: 11,
+    speed: wasDiving ? 3.0 : 1.9,
+    up: wasDiving ? 1.0 : 0.6,
+    life: wasDiving ? 0.7 : 0.55,
+    size: wasDiving ? 13 : 11,
     flat: true,
     alpha: 0.9,
     grow: 18,
   })
+  if (wasDiving) {
+    shakeTime = Math.max(shakeTime, 0.2)
+    shakeStrength = Math.max(shakeStrength, 0.09)
+    // Ground pound: daruma caught in the landing shockwave get stomped.
+    if (isBusshaa() && characterRoot) {
+      for (const item of [...items]) {
+        if (
+          item.userData.active &&
+          !(item.userData.smashing > 0) &&
+          Math.abs(item.position.x - characterRoot.position.x) < DIVE_SMASH_RADIUS &&
+          Math.abs(item.position.z) < DIVE_SMASH_RADIUS
+        ) {
+          smashDaruma(item, true)
+        }
+      }
+    }
+  }
 }
 
 function isBusshaa() {
@@ -422,6 +467,7 @@ function smashDaruma(item, stomp) {
   if (stomp) {
     // Bounce off the daruma so stomps can chain.
     isJumping = true
+    isDiving = false
     jumpY = Math.max(jumpY, JUMP_CLEAR_HEIGHT + 0.02)
     jumpVelocityY = 3.4
   }
@@ -536,6 +582,7 @@ function resetPlayerState() {
   jumpY = 0
   jumpVelocityY = 0
   isJumping = false
+  isDiving = false
   shakeTime = 0
   shakeStrength = 0
   lastMilestone = 0
@@ -557,6 +604,7 @@ function resetPlayerState() {
 
   if (characterRoot) {
     characterRoot.position.set(0, 0, 0)
+    characterRoot.rotation.x = 0
     characterRoot.rotation.z = 0
     characterRoot.scale.set(1, 1, 1)
   }
@@ -612,6 +660,9 @@ function updateCharacterMovement(delta) {
   characterRoot.position.y = jumpY
   characterRoot.position.z = 0
   characterRoot.rotation.z = THREE.MathUtils.lerp(characterRoot.rotation.z, 0, t)
+  if (!isDiving) {
+    characterRoot.rotation.x = THREE.MathUtils.lerp(characterRoot.rotation.x, 0, t)
+  }
 
   // Squash & stretch from jump/land eases back to normal scale.
   const squashT = 1 - Math.exp(-10 * delta)

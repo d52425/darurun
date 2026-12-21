@@ -33,7 +33,7 @@ defineEmits(['start'])
 
       <ul class="title-controls">
         <li><kbd>A</kbd> <kbd>D</kbd> レーン移動</li>
-        <li><kbd>SPACE</kbd> ジャンプ／踏みつけ</li>
+        <li><kbd>SPACE</kbd> ジャンプ／空中でもう一度で急降下</li>
         <li><kbd>C</kbd> カメラ切替　<kbd>M</kbd> 音オン/オフ</li>
       </ul>
     </div>

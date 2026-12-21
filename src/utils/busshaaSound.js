@@ -81,9 +81,30 @@ export function createBusshaaSound() {
     }
   }
 
+  function dive() {
+    if (muted) return
+    const audio = ensureContext()
+    if (!audio) return
+    if (audio.state === 'suspended') audio.resume()
+    const now = audio.currentTime
+    const noise = audio.createBufferSource()
+    noise.buffer = noiseBuffer
+    const filter = audio.createBiquadFilter()
+    filter.type = 'bandpass'
+    filter.Q.value = 1.4
+    filter.frequency.setValueAtTime(500, now)
+    filter.frequency.exponentialRampToValueAtTime(2400, now + 0.16)
+    const gain = audio.createGain()
+    gain.gain.setValueAtTime(0.32, now)
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2)
+    noise.connect(filter).connect(gain).connect(master)
+    noise.start(now)
+    noise.stop(now + 0.22)
+  }
+
   function setMuted(value) {
     muted = value
   }
 
-  return { resume, smash, setMuted, get muted() { return muted } }
+  return { resume, smash, dive, setMuted, get muted() { return muted } }
 }
