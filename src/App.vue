@@ -6,6 +6,7 @@ import GameOverScreen from './components/GameOverScreen.vue'
 import GameScreenFrame from './components/GameScreenFrame.vue'
 import GoalClearScreen from './components/GoalClearScreen.vue'
 import TitleScreen from './components/TitleScreen.vue'
+import BusshaaResultScreen from './components/BusshaaResultScreen.vue'
 
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm'
@@ -27,6 +28,7 @@ import {
 import { getDifficultySettings } from './utils/difficulty'
 import { getMilestoneMessage, getRewardMessageForScore } from './utils/milestoneMessages'
 import { createEffectSystem } from './utils/effects'
+import { createBusshaaSound } from './utils/busshaaSound'
 import {
   advanceWorldScroll,
   createTrackSpawnZ,
@@ -93,6 +95,13 @@ const TRIPLE_SPAWN_EVERY = 10
 const TRIPLE_COUNT = 3
 const TRIPLE_Z_SPACING = 2.2
 const GOAL_DISTANCE = 1000
+const BUSSHAA_TIME = 60
+const BUSSHAA_HIT_X = 0.42
+const BUSSHAA_HIT_Z = 0.42
+const GOLD_DARUMA_RATE = 0.06
+const BLACK_DARUMA_RATE = 0.14
+const FEVER_TIME = 5
+const DECAL_POOL_SIZE = 90
 
 const canvasRef = ref(null)
 let layoutObserver = null
@@ -131,6 +140,17 @@ const gameOverReward = ref({
   message: '',
 })
 const effectMessage = ref({ id: 0, text: '' })
+const gameMode = ref('run')
+const busshaaScore = ref(0)
+const busshaaTimeLeft = ref(BUSSHAA_TIME)
+const combo = ref(0)
+const maxCombo = ref(0)
+const smashCount = ref(0)
+const stompCount = ref(0)
+const feverTimeLeft = ref(0)
+const paintAmount = ref(0)
+const screenSplats = ref([])
+const soundMuted = ref(false)
 
 const gameStore = useGameStore()
 let scene
@@ -171,6 +191,11 @@ let windTimer = 0
 let runDustTimer = 0
 let lastMilestone = 0
 let lastNearMissPopupAt = 0
+let hitstopTime = 0
+let comboTimer = 0
+let decalPool = []
+let decalCursor = 0
+const busshaaSound = createBusshaaSound()
 const characterWorldPos = new THREE.Vector3()
 const lookAtTarget = new THREE.Vector3()
 const desiredCameraPos = new THREE.Vector3()
@@ -287,6 +312,168 @@ function landJump() {
   })
 }
 
+function isBusshaa() {
+  return gameMode.value === 'busshaa'
+}
+
+function addScreenSplats(count, color) {
+  const next = [...screenSplats.value]
+  for (let i = 0; i < count; i++) {
+    next.push({
+      id: Date.now() + Math.random(),
+      x: 8 + Math.random() * 84,
+      y: 6 + Math.random() * 82,
+      size: 34 + Math.random() * 120,
+      color,
+    })
+  }
+  screenSplats.value = next.slice(-40)
+}
+
+function addGroundSplat(x, z, color, scale) {
+  if (decalPool.length === 0) return
+  const decal = decalPool[decalCursor]
+  decalCursor = (decalCursor + 1) % decalPool.length
+  unregisterScrollableObject(scrollableObjects, decal)
+  decal.material.color.set(color)
+  decal.material.opacity = 0.55
+  decal.scale.set(scale * (0.8 + Math.random() * 0.5), scale, 1)
+  decal.rotation.z = Math.random() * Math.PI * 2
+  decal.position.set(x, 0.025 + decalCursor * 0.0002, z)
+  decal.visible = true
+  registerScrollableObject(scrollableObjects, decal, worldScrollZ + z)
+}
+
+function clearGroundSplats() {
+  for (const decal of decalPool) {
+    decal.visible = false
+    unregisterScrollableObject(scrollableObjects, decal)
+  }
+}
+
+function setItemKind(item, kind) {
+  item.userData.kind = kind
+  if (!item.userData.materialSlots) return
+  if (kind === 'red') {
+    restoreItemAppearance(item)
+    return
+  }
+  if (!item.userData.tintedMaterials) item.userData.tintedMaterials = {}
+  if (!item.userData.tintedMaterials[kind]) {
+    item.userData.tintedMaterials[kind] = item.userData.materialSlots.map(({ material }) => {
+      const tinted = material.clone()
+      if (tinted.color) tinted.color.set(kind === 'gold' ? 0xffc21f : 0x2b2b33)
+      if (tinted.emissive) tinted.emissive.set(kind === 'gold' ? 0x775500 : 0x000000)
+      return tinted
+    })
+  }
+  item.userData.materialSlots.forEach((slot, i) => {
+    slot.mesh.material = item.userData.tintedMaterials[kind][i]
+  })
+}
+
+function restoreItemAppearance(item) {
+  if (!item.userData.materialSlots) return
+  for (const slot of item.userData.materialSlots) {
+    slot.mesh.material = slot.material
+  }
+}
+
+function smashDaruma(item, stomp) {
+  const kind = item.userData.kind ?? 'red'
+  item.userData.smashing = 0.16
+  item.userData.smashed = true
+
+  const fever = feverTimeLeft.value > 0
+  const colors =
+    kind === 'black'
+      ? [0x22222a, 0x44444f, 0x111116]
+      : kind === 'gold' || fever
+        ? [0xffd54f, 0xff4757, 0x44ff88, 0x54c8ff, 0xff8ff2]
+        : [0xff4757, 0xd81f36, 0xff8a7a, 0xffffff]
+  if (effectSystem) {
+    effectOrigin.set(item.position.x, 0.4, item.position.z)
+    effectSystem.burst(effectOrigin, {
+      count: stomp ? 90 : 55,
+      colors,
+      speed: stomp ? 3.0 : 2.2,
+      up: stomp ? 3.0 : 2.2,
+      life: 0.85,
+      size: 13,
+      gravity: -4.5,
+    })
+  }
+  addGroundSplat(
+    item.position.x,
+    item.position.z,
+    kind === 'black' ? 0x1c1c22 : kind === 'gold' ? 0xffb400 : 0xe01f36,
+    stomp ? 1.15 : 0.8,
+  )
+  addScreenSplats(stomp ? 8 : 5, kind === 'black' ? '#15151b' : kind === 'gold' ? '#ffb400' : '#e01f36')
+  paintAmount.value = Math.min(
+    1,
+    paintAmount.value + (kind === 'black' ? 0.55 : stomp ? 0.16 : 0.09),
+  )
+  hitstopTime = stomp ? 0.09 : 0.045
+  shakeTime = 0.25
+  shakeStrength = stomp ? 0.12 : 0.07
+  busshaaSound.smash({ combo: combo.value, stomp, kind })
+
+  if (stomp) {
+    // Bounce off the daruma so stomps can chain.
+    isJumping = true
+    jumpY = Math.max(jumpY, JUMP_CLEAR_HEIGHT + 0.02)
+    jumpVelocityY = 3.4
+  }
+
+  if (kind === 'black') {
+    combo.value = 0
+    comboTimer = 0
+    showEffectMessage('黒だるま！')
+    return
+  }
+
+  combo.value += 1
+  comboTimer = 4
+  maxCombo.value = Math.max(maxCombo.value, combo.value)
+  smashCount.value += 1
+  if (stomp) stompCount.value += 1
+
+  if (kind === 'gold') {
+    feverTimeLeft.value = FEVER_TIME
+    paintAmount.value = 0
+    screenSplats.value = []
+  }
+
+  const multiplier = 1 + Math.min(combo.value, 50) / 10
+  const points = Math.round(
+    (kind === 'gold' ? 300 : 100) * multiplier * (stomp ? 3 : 1) * (fever ? 2 : 1),
+  )
+  busshaaScore.value += points
+
+  if (kind === 'gold') showEffectMessage(`フィーバー！ +${points}`)
+  else if (stomp) showEffectMessage(`大ブッシャー！ +${points}`)
+  else if (combo.value % 10 === 0) showEffectMessage(`${combo.value}コンボ！`)
+}
+
+function finishBusshaa() {
+  if (isGameOver.value) return
+  busshaaTimeLeft.value = 0
+  isGameOver.value = true
+  burstAtPlayer(1.0, {
+    count: 80,
+    colors: [0xff4757, 0xffd54f, 0x44ff88, 0x54c8ff, 0xff8ff2],
+    speed: 2.6,
+    up: 3.4,
+    life: 1.6,
+    size: 12,
+    gravity: -2.4,
+    drag: 0.7,
+  })
+  busshaaSound.smash({ combo: maxCombo.value, stomp: true, kind: 'gold' })
+  console.log('💥 Busshaa finished!')
+}
+
 function triggerGameOver() {
   if (isGameOver.value || isGoalReached.value) return
   isGameOver.value = true
@@ -352,6 +539,18 @@ function resetPlayerState() {
   shakeTime = 0
   shakeStrength = 0
   lastMilestone = 0
+  busshaaScore.value = 0
+  busshaaTimeLeft.value = BUSSHAA_TIME
+  combo.value = 0
+  maxCombo.value = 0
+  smashCount.value = 0
+  stompCount.value = 0
+  feverTimeLeft.value = 0
+  paintAmount.value = 0
+  screenSplats.value = []
+  hitstopTime = 0
+  comboTimer = 0
+  clearGroundSplats()
   effectMessage.value = { id: 0, text: '' }
   effectSystem?.clear()
   syncDifficulty()
@@ -363,9 +562,11 @@ function resetPlayerState() {
   }
 }
 
-function startGame() {
+function startGame(mode = 'run') {
   if (gamePhase.value !== 'title') return
 
+  gameMode.value = mode === 'busshaa' ? 'busshaa' : 'run'
+  busshaaSound.resume()
   gamePhase.value = 'playing'
   resetGame()
 }
@@ -385,7 +586,8 @@ function resetGame() {
   resetPlayerState()
 
   if (itemPrototype) {
-    for (let i = 0; i < 6; i++) {
+    const initial = isBusshaa() ? 9 : 6
+    for (let i = 0; i < initial; i++) {
       spawnDarumaSingle()
     }
   }
@@ -424,7 +626,22 @@ function updateWorldScroll(delta) {
   const speed = getMoveSpeed()
   totalDistance += speed * delta
 
-  if (totalDistance >= GOAL_DISTANCE) {
+  if (isBusshaa()) {
+    busshaaTimeLeft.value -= delta
+    feverTimeLeft.value = Math.max(0, feverTimeLeft.value - delta)
+    if (combo.value > 0) {
+      comboTimer -= delta
+      if (comboTimer <= 0) {
+        if (combo.value >= 5) showEffectMessage('コンボ途切れ…')
+        combo.value = 0
+      }
+    }
+    paintAmount.value = Math.max(0, paintAmount.value - delta * 0.06)
+    if (busshaaTimeLeft.value <= 0) {
+      finishBusshaa()
+      return
+    }
+  } else if (totalDistance >= GOAL_DISTANCE) {
     triggerGoalReached()
     return
   }
@@ -433,7 +650,7 @@ function updateWorldScroll(delta) {
   syncDifficulty()
 
   const milestone = Math.floor(totalDistance / 100) * 100
-  if (milestone > lastMilestone && milestone < GOAL_DISTANCE) {
+  if (!isBusshaa() && milestone > lastMilestone && milestone < GOAL_DISTANCE) {
     lastMilestone = milestone
     showEffectMessage(`${milestone}m ${getMilestoneMessage(milestone)}`)
     burstAtPlayer(0.9, {
@@ -528,8 +745,13 @@ function acquireItem() {
 function releaseItem(item) {
   unregisterScrollableObject(scrollableObjects, item)
   clearDarumaPatternState(item)
+  restoreItemAppearance(item)
+  if (item.userData.baseScale) item.scale.copy(item.userData.baseScale)
   item.userData.active = false
   item.userData.passed = false
+  item.userData.smashed = false
+  item.userData.smashing = 0
+  item.userData.kind = 'red'
   item.visible = false
   item.position.set(0, itemPrototype?.position.y ?? 0, 0)
   item.rotation.set(0, ITEM_FACING_Y, 0)
@@ -596,6 +818,14 @@ function initItemPool() {
     item.add(hitbox)
     item.userData.hitbox = hitbox
     item.userData.active = false
+    item.userData.kind = 'red'
+    item.userData.baseScale = item.scale.clone()
+    item.userData.materialSlots = []
+    item.traverse((node) => {
+      if (node.isMesh && node !== hitbox) {
+        item.userData.materialSlots.push({ mesh: node, material: node.material })
+      }
+    })
     item.visible = false
     itemGroup.add(item)
     itemPool.push(item)
@@ -625,6 +855,16 @@ function spawnDaruma(lane, spawnDistance, pattern) {
   assignDarumaPattern(mesh, pattern, darumaCtx)
   mesh.userData.active = true
   mesh.userData.passed = false
+  mesh.userData.smashed = false
+  mesh.userData.smashing = 0
+  if (mesh.userData.baseScale) mesh.scale.copy(mesh.userData.baseScale)
+  let kind = 'red'
+  if (isBusshaa()) {
+    const roll = Math.random()
+    if (roll < GOLD_DARUMA_RATE) kind = 'gold'
+    else if (roll < GOLD_DARUMA_RATE + BLACK_DARUMA_RATE) kind = 'black'
+  }
+  setItemKind(mesh, kind)
   mesh.visible = true
 
   items.push(mesh)
@@ -668,7 +908,8 @@ function spawnDarumaLaneTriple() {
 
 function spawnDarumaWave() {
   spawnWaveCount++
-  if (spawnWaveCount % difficultySettings.tripleSpawnEvery === 0) {
+  const tripleEvery = isBusshaa() ? 6 : difficultySettings.tripleSpawnEvery
+  if (spawnWaveCount % tripleEvery === 0) {
     spawnDarumaLaneTriple()
   } else {
     spawnDarumaSingle()
@@ -693,7 +934,8 @@ function updateItems(delta) {
   }
 
   itemSpawnTimer += delta
-  if (itemSpawnTimer >= difficultySettings.spawnInterval) {
+  const spawnInterval = difficultySettings.spawnInterval * (isBusshaa() ? 0.55 : 1)
+  if (itemSpawnTimer >= spawnInterval) {
     itemSpawnTimer = 0
     spawnDarumaWave()
   }
@@ -704,10 +946,34 @@ function updateItems(delta) {
 
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
+
+    if (item.userData.smashing > 0) {
+      item.userData.smashing -= delta
+      const t = Math.max(0, item.userData.smashing / 0.16)
+      const base = item.userData.baseScale
+      if (base) {
+        item.scale.set(base.x * (1 + (1 - t) * 0.9), base.y * Math.max(0.08, t), base.z * (1 + (1 - t) * 0.9))
+      }
+      if (item.userData.smashing <= 0) removeItem(i)
+      continue
+    }
+
     updateDarumaPattern(item, darumaCtx)
 
     const dx = Math.abs(item.position.x - charX)
     const dz = Math.abs(item.position.z)
+
+    if (isBusshaa()) {
+      if (dx < BUSSHAA_HIT_X && dz < BUSSHAA_HIT_Z) {
+        smashDaruma(item, jumpY >= JUMP_CLEAR_HEIGHT)
+        continue
+      }
+      if (!item.userData.passed && item.position.z < -BUSSHAA_HIT_Z) {
+        item.userData.passed = true
+      }
+      if (item.position.z < -ITEM_DESPAWN_DISTANCE) removeItem(i)
+      continue
+    }
 
     if (
       dx < PLAYER_HIT_HALF_X &&
@@ -816,6 +1082,26 @@ onMounted(async () => {
   scene.add(worldGroup)
   effectSystem = createEffectSystem(scene)
 
+  // Ground paint splats for busshaa mode, pooled and scroll-registered.
+  const decalGeometry = new THREE.CircleGeometry(0.5, 20)
+  decalPool = []
+  for (let i = 0; i < DECAL_POOL_SIZE; i++) {
+    const decal = new THREE.Mesh(
+      decalGeometry,
+      new THREE.MeshBasicMaterial({
+        color: 0xe01f36,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      }),
+    )
+    decal.rotation.x = -Math.PI / 2
+    decal.visible = false
+    decal.renderOrder = 2
+    worldGroup.add(decal)
+    decalPool.push(decal)
+  }
+
   playerHitbox = createHitboxMesh(
     0x44ff44,
     PLAYER_HIT_HALF_X,
@@ -867,7 +1153,19 @@ onMounted(async () => {
   function animate() {
     requestAnimationFrame(animate)
 
-    const delta = clock.getDelta()
+    const rawDelta = clock.getDelta()
+    let delta = rawDelta
+    if (hitstopTime > 0) {
+      hitstopTime = Math.max(0, hitstopTime - rawDelta)
+      delta = rawDelta * 0.1
+    }
+
+    for (const decal of decalPool) {
+      if (decal.visible && decal.position.z < -2.5) {
+        decal.visible = false
+        unregisterScrollableObject(scrollableObjects, decal)
+      }
+    }
 
     if (mixer) {
       mixer.update(delta)
@@ -1012,8 +1310,17 @@ onMounted(async () => {
     if (gamePhase.value === 'title') {
       if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault()
-        startGame()
+        startGame('run')
+      } else if (e.key === 'b' || e.key === 'B') {
+        startGame('busshaa')
       }
+      return
+    }
+
+    if (e.key === 'm' || e.key === 'M') {
+      soundMuted.value = !soundMuted.value
+      busshaaSound.setMuted(soundMuted.value)
+      showEffectMessage(soundMuted.value ? '音OFF' : '音ON')
       return
     }
 
@@ -1084,7 +1391,18 @@ onUnmounted(() => {
         />
       </GameScreenFrame>
 
-      <GameScreenFrame v-if="gamePhase === 'playing' && isGameOver && !isGoalReached" :z-index="120">
+      <GameScreenFrame v-if="gamePhase === 'playing' && isBusshaa() && isGameOver" :z-index="120">
+        <BusshaaResultScreen
+          :score="busshaaScore"
+          :max-combo="maxCombo"
+          :smash-count="smashCount"
+          :stomp-count="stompCount"
+          @retry="resetGame"
+          @title="returnToTitle"
+        />
+      </GameScreenFrame>
+
+      <GameScreenFrame v-if="gamePhase === 'playing' && !isBusshaa() && isGameOver && !isGoalReached" :z-index="120">
         <GameOverScreen
           :score="distanceScore"
           :goal="GOAL_DISTANCE"
@@ -1096,12 +1414,44 @@ onUnmounted(() => {
       </GameScreenFrame>
 
       <GameScreenFrame
+        v-if="gamePhase === 'playing' && isBusshaa()"
+        :z-index="90"
+        pass-through
+      >
+        <div class="paint-veil" :style="{ opacity: paintAmount * 0.4 }" />
+        <div
+          v-for="splat in screenSplats"
+          :key="splat.id"
+          class="screen-splat"
+          :style="{
+            left: splat.x + '%',
+            top: splat.y + '%',
+            width: splat.size + 'px',
+            height: splat.size + 'px',
+            background: splat.color,
+          }"
+        />
+      </GameScreenFrame>
+
+      <GameScreenFrame
         v-if="gamePhase === 'playing' && !isGameOver && !isGoalReached"
         :z-index="100"
         pass-through
       >
         <div class="hud">
-          <div class="hud-panel">
+          <div v-if="isBusshaa()" class="hud-panel hud-panel--busshaa">
+            <div class="hud-busshaa-row">
+              <span class="hud-busshaa-score">{{ busshaaScore }}</span>
+              <span class="hud-busshaa-time">{{ Math.ceil(busshaaTimeLeft) }}秒</span>
+            </div>
+            <div class="hud-busshaa-sub">
+              <span>{{ combo }}コンボ</span>
+              <span v-if="feverTimeLeft > 0" class="hud-fever">フィーバー！</span>
+              <span v-if="soundMuted">音OFF</span>
+            </div>
+            <progress class="hud-progress" :value="busshaaTimeLeft" :max="BUSSHAA_TIME" />
+          </div>
+          <div v-else class="hud-panel">
             <div class="hud-distance">
               <span class="hud-distance-value">{{ distanceScore }}</span>
               <span class="hud-distance-unit">/ {{ GOAL_DISTANCE }}m</span>
@@ -1224,6 +1574,67 @@ onUnmounted(() => {
     opacity: 0;
     transform: scale(1) translateY(-16px);
   }
+}
+
+.paint-veil {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 55%, transparent 30%, rgba(190, 10, 35, 0.85) 100%);
+  pointer-events: none;
+}
+
+.screen-splat {
+  position: absolute;
+  border-radius: 46% 54% 58% 42% / 52% 44% 56% 48%;
+  transform: translate(-50%, -50%);
+  opacity: 0.75;
+  pointer-events: none;
+  animation: screen-splat-fade 2.8s ease-out both;
+}
+
+@keyframes screen-splat-fade {
+  0% {
+    opacity: 0.85;
+    scale: 0.4;
+  }
+  18% {
+    opacity: 0.75;
+    scale: 1;
+  }
+  100% {
+    opacity: 0;
+    scale: 1.06;
+  }
+}
+
+.hud-busshaa-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.hud-busshaa-score {
+  font-size: 34px;
+  font-weight: 900;
+  color: #ffb3ba;
+}
+
+.hud-busshaa-time {
+  font-size: 24px;
+  font-weight: 800;
+}
+
+.hud-busshaa-sub {
+  display: flex;
+  gap: 14px;
+  margin-top: 5px;
+  font-size: 15px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.hud-fever {
+  color: #ffd54f;
 }
 
 .hud-distance {

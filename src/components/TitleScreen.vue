@@ -3,7 +3,7 @@ defineEmits(['start'])
 </script>
 
 <template>
-  <div class="title-screen" @click="$emit('start')">
+  <div class="title-screen" @click="$emit('start', 'run')">
     <div class="title-bg" aria-hidden="true">
       <div class="title-bg-grid" />
       <div class="title-bg-glow title-bg-glow--left" />
@@ -16,20 +16,25 @@ defineEmits(['start'])
         <span class="title-logo-main">MANDORA</span>
         <span class="title-logo-sub">GAME</span>
       </h1>
-      <p class="title-tagline">だるまをよけて、1000mを目指せ！</p>
+      <p class="title-tagline">よけるか、ぶつけるか。選べ！</p>
 
-      <button class="title-start" type="button" @click.stop="$emit('start')">
-        START
-      </button>
+      <div class="title-modes">
+        <button class="title-start" type="button" @click.stop="$emit('start', 'run')">
+          1000mラン
+        </button>
+        <button class="title-start title-start--busshaa" type="button" @click.stop="$emit('start', 'busshaa')">
+          60秒ブッシャー
+        </button>
+      </div>
       <p class="title-prompt">
-        <span class="title-prompt-key">SPACE</span>
-        or click to play
+        <span class="title-prompt-key">SPACE</span> ラン
+        <span class="title-prompt-key">B</span> ブッシャー
       </p>
 
       <ul class="title-controls">
         <li><kbd>A</kbd> <kbd>D</kbd> レーン移動</li>
-        <li><kbd>SPACE</kbd> ジャンプ</li>
-        <li><kbd>C</kbd> カメラ切替</li>
+        <li><kbd>SPACE</kbd> ジャンプ／踏みつけ</li>
+        <li><kbd>C</kbd> カメラ切替　<kbd>M</kbd> 音オン/オフ</li>
       </ul>
     </div>
   </div>
@@ -140,6 +145,20 @@ defineEmits(['start'])
   font-size: 1rem;
   font-weight: 600;
   color: rgba(10, 37, 64, 0.85);
+}
+
+.title-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  align-items: center;
+}
+
+.title-start--busshaa {
+  background: linear-gradient(180deg, #ff2e4d 0%, #c40f2e 100%) !important;
+  box-shadow:
+    0 4px 0 #7d0a1f,
+    0 8px 24px rgba(196, 15, 46, 0.5) !important;
 }
 
 .title-start {
